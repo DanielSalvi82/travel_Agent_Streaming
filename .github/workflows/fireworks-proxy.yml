@@ -1,0 +1,64 @@
+name: Fireworks AI Streaming Proxy
+
+on:
+  repository_dispatch:
+    types: [fireworks-request]
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: 'Prompt para o Kimi K2'
+        required: true
+        type: string
+      request_id:
+        description: 'ID único da requisição'
+        required: true
+        type: string
+
+jobs:
+  process-streaming:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Process Fireworks AI Streaming
+        env:
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          PROMPT: ${{ github.event.inputs.prompt || github.event.client_payload.prompt }}
+          REQUEST_ID: ${{ github.event.inputs.request_id || github.event.client_payload.request_id }}
+        run: |
+          # Faz a requisição com streaming e processa
+          RESPONSE=$(curl -s -N https://api.fireworks.ai/inference/v1/chat/completions \
+            -H "Authorization: Bearer $FIREWORKS_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"model\": \"accounts/fireworks/models/kimi-k2-thinking\",
+              \"messages\": [{\"role\": \"user\", \"content\": \"$PROMPT\"}],
+              \"stream\": true,
+              \"max_tokens\": 16384,
+              \"temperature\": 0.7
+            }" | while read -r line; do
+              # Processa cada linha
+              if [[ $line == data:* ]]; then
+                JSON_DATA=${line:6}
+                if [[ "$JSON_DATA" != "[DONE]" ]]; then
+                  # Extrai reasoning_content usando jq
+                  CONTENT=$(echo "$JSON_DATA" | jq -r '.choices[0].delta.reasoning_content // empty' 2>/dev/null)
+                  if [[ ! -z "$CONTENT" ]]; then
+                    echo -n "$CONTENT"
+                  fi
+                fi
+              fi
+            done)
+          
+          # Salva resultado em arquivo
+          echo "$RESPONSE" > "responses/${REQUEST_ID}.txt"
+          
+          # Configura Git
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          
+          # Commit e push
+          git add "responses/${REQUEST_ID}.txt"
+          git commit -m "Add response for request $REQUEST_ID" || exit 0
+          git push
